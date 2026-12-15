@@ -1,5 +1,7 @@
 # Codex Skills: App Store Connect, Cloudflare and Web Security
 
+[![CI](https://github.com/AndiF1208/codex-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/AndiF1208/codex-skills/actions/workflows/ci.yml)
+
 Ready-to-use **skills for the OpenAI Codex CLI** that cover three recurring
 DevOps jobs: submitting iOS and macOS apps to App Store Connect without
 rejections, inspecting a Cloudflare account read-only, and auditing your own

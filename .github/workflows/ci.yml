@@ -1,0 +1,13 @@
+name: CI
+
+on: [push, pull_request]
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          for skill in skills/*/SKILL.md; do
+            sed -n '1,4p' "$skill" | awk 'NR == 1 || NR == 4 { if ($0 == "---") valid++ } NR == 2 && /^name: .+/ { valid++ } NR == 3 && /^description: .+/ { valid++ } END { exit (valid != 4) }' || exit 1
+          done
