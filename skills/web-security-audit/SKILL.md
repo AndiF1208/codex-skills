@@ -78,11 +78,14 @@ finding.
 Sensitive files reachable over HTTP. Single-page apps answer every path with
 `200`, so compare against a random path first:
 
+Response bodies stay in memory (only their hash is kept), so nothing sensitive
+is written to disk:
+
 ```bash
 base="$(curl -sk "https://$D/does-not-exist-$RANDOM" | shasum | cut -c1-16)"
 for p in /.git/config /.env /backup.zip /db.sql /wp-config.php.bak; do
-  code="$(curl -sk -o /tmp/wsa_body -w '%{http_code}' "https://$D$p")"
-  hash="$(shasum < /tmp/wsa_body | cut -c1-16)"
+  code="$(curl -sk -o /dev/null -w '%{http_code}' "https://$D$p")"
+  hash="$(curl -sk "https://$D$p" | shasum | cut -c1-16)"
   [ "$code" = 200 ] && [ "$hash" != "$base" ] && echo "EXPOSED $p"
 done
 ```
@@ -113,11 +116,12 @@ curl -sI "https://$D/" | grep -iE '^(server|cf-ray):'
 ### 7. NO_HTTPS_REDIRECT / NO_HSTS / NO_CSP (MEDIUM)
 
 ```bash
-curl -sI "http://$D/" | grep -iE '^(HTTP|location):'
+curl -sI "http://$D/" | grep -iE '^(HTTP/|location:)'
 curl -sI "https://$D/" | grep -iE '^(strict-transport-security|content-security-policy):'
 ```
 
-HTTP must redirect to HTTPS. HSTS should have a `max-age` of at least 6 months.
+The status line must be a redirect (301, 302, 307 or 308) and `location` must
+start with `https://`. HSTS should have a `max-age` of at least 6 months.
 A CSP is expected on pages that handle logins or payments.
 
 ### 8. SPF / DMARC / CAA (MEDIUM / LOW)
@@ -148,12 +152,11 @@ the user keeps in their repository:
 
 ```bash
 mkdir -p security/snapshots
-{
-  printf '{"domain":"%s","a":"%s","hsts":"%s","cert_end":"%s"}\n' "$D" \
-    "$(dig +short A "$D" | sort | tr '\n' ' ')" \
-    "$(curl -sI "https://$D/" | grep -i '^strict-transport-security:' | tr -d '\r')" \
-    "$(echo | openssl s_client -connect "$D:443" -servername "$D" 2>/dev/null | openssl x509 -noout -enddate)"
-} > "security/snapshots/current.json"
+jq -n --arg domain "$D" \
+  --arg a "$(dig +short A "$D" | sort | tr '\n' ' ')" \
+  --arg hsts "$(curl -sI "https://$D/" | grep -i '^strict-transport-security:' | tr -d '\r')" \
+  --arg cert_end "$(echo | openssl s_client -connect "$D:443" -servername "$D" 2>/dev/null | openssl x509 -noout -enddate)" \
+  '{domain: $domain, a: $a, hsts: $hsts, cert_end: $cert_end}' > security/snapshots/current.json
 diff security/snapshots/baseline.json security/snapshots/current.json && echo "NO DRIFT"
 ```
 

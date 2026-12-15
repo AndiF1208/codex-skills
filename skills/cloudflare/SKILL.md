@@ -36,9 +36,12 @@ export CLOUDFLARE_API_TOKEN="$(security find-generic-password -a "$USER" -s clou
 
 Elsewhere, export `CLOUDFLARE_API_TOKEN` from your secret manager.
 
+The helper passes the token header on stdin (`-H @-`), so the token never
+appears in the process list:
+
 ```bash
 CF=https://api.cloudflare.com/client/v4
-cf() { curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$CF$1"; }
+cf() { printf 'Authorization: Bearer %s\n' "$CLOUDFLARE_API_TOKEN" | curl -sS -H @- "$CF$1"; }
 ```
 
 ## Commands
@@ -64,9 +67,9 @@ ZONE_ID="$(cf "/zones?name=example.com" | jq -r '.result[0].id')"
 Security settings of a zone:
 
 ```bash
-cf "/zones/$ZONE_ID/settings" | jq -r '.result[]
-  | select(.id | IN("ssl","always_use_https","min_tls_version","automatic_https_rewrites","development_mode","0rtt","tls_1_3","security_header"))
-  | [.id, (.value | tostring)] | @tsv'
+for s in ssl always_use_https min_tls_version automatic_https_rewrites development_mode 0rtt tls_1_3 security_header; do
+  cf "/zones/$ZONE_ID/settings/$s" | jq -r '[.result.id, (.result.value | tostring)] | @tsv'
+done
 ```
 
 DNS records with proxy status (`proxied: false` on a web record means traffic

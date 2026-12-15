@@ -22,20 +22,27 @@ export ASC_KEY_PATH="$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p
 ```
 
 Every request needs a short-lived ES256 JWT (`iss` = issuer id, `kid` = key id,
-`aud` = `appstoreconnect-v1`, lifetime at most 20 minutes):
+`aud` = `appstoreconnect-v1`, lifetime at most 20 minutes). Generate it with
+PyJWT (`pip install pyjwt cryptography`):
 
-```python
-import os, time, jwt  # pip install pyjwt cryptography
+```bash
+ASC_TOKEN="$(python3 - <<'PY'
+import os, time, jwt
 key = open(os.environ["ASC_KEY_PATH"]).read()
 now = int(time.time())
 print(jwt.encode({"iss": os.environ["ASC_ISSUER_ID"], "iat": now, "exp": now + 1200,
                   "aud": "appstoreconnect-v1"}, key, algorithm="ES256",
                  headers={"kid": os.environ["ASC_KEY_ID"]}))
+PY
+)"
 ```
 
+The helper passes the token header on stdin (`-H @-`), so the token never
+appears in the process list, and uses `--globoff` because the API's query keys
+contain square brackets:
+
 ```bash
-export ASC_TOKEN="$(python3 make_token.py)"
-asc() { curl -sS -H "Authorization: Bearer $ASC_TOKEN" -H "Content-Type: application/json" "$@"; }
+asc() { printf 'Authorization: Bearer %s\n' "$ASC_TOKEN" | curl -sS --globoff -H @- -H "Content-Type: application/json" "$@"; }
 API=https://api.appstoreconnect.apple.com
 ```
 
@@ -57,43 +64,61 @@ xcrun altool --upload-app --type ios --file build/App.ipa --apiKey "$ASC_KEY_ID"
 
 `altool` looks for the key in `~/.appstoreconnect/private_keys/`.
 
-Poll the build until `processingState` is `VALID` before attaching it:
+Look the build up by app, marketing version **and** build number (build numbers
+can repeat across versions), require exactly one result, and poll until its
+`processingState` is `VALID` before attaching it:
 
 ```bash
-asc "$API/v1/builds?filter[app]=<app id>&filter[version]=<build number>&fields[builds]=processingState"
+asc "$API/v1/builds?filter[app]=<app id>&filter[preReleaseVersion.version]=<X.Y.Z>&filter[version]=<build number>&fields[builds]=version,processingState" \
+  | jq '{count: (.data | length), builds: [.data[] | {id, version: .attributes.version, state: .attributes.processingState}]}'
 ```
 
 ## 2. Version prerequisites
 
-- **Export compliance.** Set `usesNonExemptEncryption` on the build, or attaching
-  the version later fails with 409 `ENTITY_ERROR.ATTRIBUTE.REQUIRED`:
+- **Export compliance.** The build needs an answer for `usesNonExemptEncryption`,
+  or attaching the version later fails with 409 `ENTITY_ERROR.ATTRIBUTE.REQUIRED`.
+  Answer truthfully: set it to `false` **only** if the app uses no encryption or
+  only exempt encryption (for example HTTPS through the system frameworks).
+  Otherwise set `true` and follow Apple's export compliance documentation
+  (App Encryption Declarations). Setting `ITSAppUsesNonExemptEncryption` in
+  `Info.plist` answers it for every build.
   ```bash
-  asc -X PATCH "$API/v1/builds/<build id>" -d '{"data":{"type":"builds","id":"<build id>","attributes":{"usesNonExemptEncryption":false}}}'
+  ENCRYPTION=false  # true if the app uses non-exempt encryption
+  asc -X PATCH "$API/v1/builds/<build id>" -d "{\"data\":{\"type\":\"builds\",\"id\":\"<build id>\",\"attributes\":{\"usesNonExemptEncryption\":$ENCRYPTION}}}"
   ```
 - **What's New.** `whatsNew` must be filled on **every** localization of the
   version, not only the primary one. One missing locale blocks submission.
-- **Attach the build** to the editable `appStoreVersion`:
+- **Attach the build** to the editable `appStoreVersion`, then read it back and
+  confirm the returned id is exactly the build you chose:
   ```bash
   asc -X PATCH "$API/v1/appStoreVersions/<version id>/relationships/build" -d '{"data":{"type":"builds","id":"<build id>"}}'
+  asc "$API/v1/appStoreVersions/<version id>/build" | jq -r '.data.id'
   ```
 
 ## 3. The 2.1(b) trap: IAP completeness
 
 Before submitting, **every** In-App Purchase and subscription the app defines must
-be either in the review submission **or** already `WAITING_FOR_REVIEW` /
-`READY_FOR_SALE`. A single product left in `READY_TO_SUBMIT` or
-`MISSING_METADATA` and not attached leads to a Guideline 2.1(b) App Completeness
-rejection ("In-App Purchase products have not been submitted").
+be either in the review submission **or** already in review or approved
+(`WAITING_FOR_REVIEW`, `IN_REVIEW` or `APPROVED`). A single product left in
+`READY_TO_SUBMIT` or `MISSING_METADATA` and not attached leads to a Guideline
+2.1(b) App Completeness rejection ("In-App Purchase products have not been
+submitted").
 
-Never hand-build a partial cart. Enumerate all products first and stop if any is
-not submittable:
+Never hand-build a partial cart. Enumerate all products first (follow
+`links.next` until it is absent) and stop if any is not submittable:
 
 ```bash
 asc "$API/v1/apps/<app id>/inAppPurchasesV2?limit=200&fields[inAppPurchases]=productId,state"
-asc "$API/v1/apps/<app id>/subscriptionGroups?include=subscriptions&limit=200"
+asc "$API/v1/apps/<app id>/subscriptionGroups?limit=200"
+asc "$API/v1/subscriptionGroups/<group id>/subscriptions?limit=200&fields[subscriptions]=productId,state"
 ```
 
 If any product is `MISSING_METADATA`, fix it with section 4 or 5 first.
+
+**First In-App Purchase or first subscription of an app:** Apple requires it to
+be submitted together with a new app version in the App Store Connect website
+(select it in the version's "In-App Purchases and Subscriptions" section). The
+review submission API in section 7 applies to later products only.
 
 ## 4. Why an IAP is MISSING_METADATA
 
@@ -155,7 +180,12 @@ browser captures usually carry alpha, so flatten them first):
    relationship.
 2. Upload the bytes with each `uploadOperations` entry from the response
    (`PUT` to its `url` with its `requestHeaders`, byte range `offset`/`length`).
-3. Commit: `PATCH` the screenshot with `{"uploaded":true,"sourceFileChecksum":"<md5>"}`.
+3. Commit: `PATCH` the screenshot with the full resource envelope (for
+   subscriptions use `subscriptionAppStoreReviewScreenshots` in the URL and as
+   `type`):
+   ```bash
+   asc -X PATCH "$API/v1/inAppPurchaseAppStoreReviewScreenshots/<screenshot id>" -d '{"data":{"type":"inAppPurchaseAppStoreReviewScreenshots","id":"<screenshot id>","attributes":{"uploaded":true,"sourceFileChecksum":"<md5 of the file>"}}}'
+   ```
 4. Poll `assetDeliveryState.state` until `COMPLETE`.
 
 ## 7. Create the submission and submit
@@ -191,8 +221,9 @@ browser captures usually carry alpha, so flatten them first):
    ```bash
    asc -X PATCH "$API/v1/reviewSubmissions/<id>" -d '{"data":{"type":"reviewSubmissions","id":"<id>","attributes":{"submitted":true}}}'
    ```
-6. **Confirm** that the app version, every IAP and subscription, and the review
-   submission are all `WAITING_FOR_REVIEW`. If submitting returns 409, read
+6. **Confirm** that the review submission, the app version and every product
+   you put in the cart are `WAITING_FOR_REVIEW`, and that every other product is
+   still `WAITING_FOR_REVIEW`, `IN_REVIEW` or `APPROVED`. If submitting returns 409, read
    `meta.associatedErrors`; it names the missing piece (group version, price,
    availability).
 
