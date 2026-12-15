@@ -83,15 +83,20 @@ nothing sensitive is written to disk. A failed transfer is reported as
 inconclusive:
 
 ```bash
-fetch() { curl -sk -w '\n%{http_code}' "https://$D$1"; }
-hash() { printf '%s' "$1" | shasum | cut -c1-16; }
-r="$(fetch "/does-not-exist-$RANDOM")" || { echo "INCONCLUSIVE baseline"; r=""; }
-base="$(hash "${r%$'\n'*}")"
-for p in /.git/config /.env /backup.zip /db.sql /wp-config.php.bak; do
-  r="$(fetch "$p")" || { echo "INCONCLUSIVE $p"; continue; }
-  code="${r##*$'\n'}"
-  [ "$code" = 200 ] && [ "$(hash "${r%$'\n'*}")" != "$base" ] && echo "EXPOSED $p"
-done
+fetch() (
+  set -o pipefail
+  { curl -sk -w '%{stderr}%{http_code}\n' "https://$D$1" | shasum; } 2>&1
+)
+if base="$(fetch "/does-not-exist-$RANDOM")"; then
+  for p in /.git/config /.env /backup.zip /db.sql /wp-config.php.bak; do
+    r="$(fetch "$p")" || { echo "INCONCLUSIVE $p"; continue; }
+    if [ "${r%%$'\n'*}" = 200 ] && [ "${r#*$'\n'}" != "${base#*$'\n'}" ]; then
+      echo "EXPOSED $p"
+    fi
+  done
+else
+  echo "INCONCLUSIVE baseline"
+fi
 ```
 
 Confirm each hit by looking at the content (for example `[core]` in
