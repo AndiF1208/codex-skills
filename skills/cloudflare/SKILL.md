@@ -68,6 +68,8 @@ ZONE_ID="$(cf "/zones?name=example.com" | jq -r '.result[0].id')"
 Security settings of a zone:
 
 ```bash
+(
+set -o pipefail
 failed=0
 for s in ssl always_use_https min_tls_version automatic_https_rewrites development_mode 0rtt tls_1_3 security_header; do
   cf "/zones/$ZONE_ID/settings/$s" | jq -er --arg s "$s" \
@@ -75,6 +77,7 @@ for s in ssl always_use_https min_tls_version automatic_https_rewrites developme
     || { echo "FAILED $s" >&2; failed=1; }
 done
 [ "$failed" -eq 0 ]
+)
 ```
 
 DNS records with proxy status (`proxied: false` on a web record means traffic
