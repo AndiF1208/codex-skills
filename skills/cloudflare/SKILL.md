@@ -31,13 +31,14 @@ in the keychain once and read it per session:
 
 ```bash
 security add-generic-password -U -a "$USER" -s cloudflare_api_token -w
-export CLOUDFLARE_API_TOKEN="$(security find-generic-password -a "$USER" -s cloudflare_api_token -w)"
+CLOUDFLARE_API_TOKEN="$(security find-generic-password -a "$USER" -s cloudflare_api_token -w)"
 ```
 
-Elsewhere, export `CLOUDFLARE_API_TOKEN` from your secret manager.
+Elsewhere, load `CLOUDFLARE_API_TOKEN` from your secret manager into a shell
+variable (not exported, so child processes do not inherit it).
 
 The helper passes the token header on stdin (`-H @-`), so the token never
-appears in the process list:
+appears in process arguments:
 
 ```bash
 CF=https://api.cloudflare.com/client/v4
@@ -68,7 +69,9 @@ Security settings of a zone:
 
 ```bash
 for s in ssl always_use_https min_tls_version automatic_https_rewrites development_mode 0rtt tls_1_3 security_header; do
-  cf "/zones/$ZONE_ID/settings/$s" | jq -r '[.result.id, (.result.value | tostring)] | @tsv'
+  cf "/zones/$ZONE_ID/settings/$s" | jq -er --arg s "$s" \
+    'if .success and .result.id == $s then [.result.id, (.result.value | tostring)] | @tsv else error("lookup failed") end' \
+    || echo "FAILED $s" >&2
 done
 ```
 

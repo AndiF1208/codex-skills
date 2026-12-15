@@ -78,15 +78,19 @@ finding.
 Sensitive files reachable over HTTP. Single-page apps answer every path with
 `200`, so compare against a random path first:
 
-Response bodies stay in memory (only their hash is kept), so nothing sensitive
-is written to disk:
+Status and body hash come from the same response, and bodies stay in memory, so
+nothing sensitive is written to disk. A failed transfer is reported as
+inconclusive:
 
 ```bash
-base="$(curl -sk "https://$D/does-not-exist-$RANDOM" | shasum | cut -c1-16)"
+fetch() { curl -sk -w '\n%{http_code}' "https://$D$1"; }
+hash() { printf '%s' "$1" | shasum | cut -c1-16; }
+r="$(fetch "/does-not-exist-$RANDOM")" || { echo "INCONCLUSIVE baseline"; r=""; }
+base="$(hash "${r%$'\n'*}")"
 for p in /.git/config /.env /backup.zip /db.sql /wp-config.php.bak; do
-  code="$(curl -sk -o /dev/null -w '%{http_code}' "https://$D$p")"
-  hash="$(curl -sk "https://$D$p" | shasum | cut -c1-16)"
-  [ "$code" = 200 ] && [ "$hash" != "$base" ] && echo "EXPOSED $p"
+  r="$(fetch "$p")" || { echo "INCONCLUSIVE $p"; continue; }
+  code="${r##*$'\n'}"
+  [ "$code" = 200 ] && [ "$(hash "${r%$'\n'*}")" != "$base" ] && echo "EXPOSED $p"
 done
 ```
 
@@ -120,7 +124,7 @@ curl -sI "http://$D/" | grep -iE '^(HTTP/|location:)'
 curl -sI "https://$D/" | grep -iE '^(strict-transport-security|content-security-policy):'
 ```
 
-The status line must be a redirect (301, 302, 307 or 308) and `location` must
+The status line must be a redirect (301, 302, 303, 307 or 308) and `location` must
 start with `https://`. HSTS should have a `max-age` of at least 6 months.
 A CSP is expected on pages that handle logins or payments.
 
@@ -157,7 +161,7 @@ jq -n --arg domain "$D" \
   --arg hsts "$(curl -sI "https://$D/" | grep -i '^strict-transport-security:' | tr -d '\r')" \
   --arg cert_end "$(echo | openssl s_client -connect "$D:443" -servername "$D" 2>/dev/null | openssl x509 -noout -enddate)" \
   '{domain: $domain, a: $a, hsts: $hsts, cert_end: $cert_end}' > security/snapshots/current.json
-diff security/snapshots/baseline.json security/snapshots/current.json && echo "NO DRIFT"
+diff <(jq -S . security/snapshots/baseline.json) <(jq -S . security/snapshots/current.json) && echo "NO DRIFT"
 ```
 
 Report any difference as `DRIFT` even when it breaks no rule. After an

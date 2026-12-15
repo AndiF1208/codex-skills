@@ -83,8 +83,11 @@ asc "$API/v1/builds?filter[app]=<app id>&filter[preReleaseVersion.version]=<X.Y.
   (App Encryption Declarations). Setting `ITSAppUsesNonExemptEncryption` in
   `Info.plist` answers it for every build.
   ```bash
-  ENCRYPTION=false  # true if the app uses non-exempt encryption
-  asc -X PATCH "$API/v1/builds/<build id>" -d "{\"data\":{\"type\":\"builds\",\"id\":\"<build id>\",\"attributes\":{\"usesNonExemptEncryption\":$ENCRYPTION}}}"
+  # Set ENCRYPTION=true or ENCRYPTION=false yourself before running this.
+  case "${ENCRYPTION:-}" in
+    true|false) asc -X PATCH "$API/v1/builds/<build id>" -d "{\"data\":{\"type\":\"builds\",\"id\":\"<build id>\",\"attributes\":{\"usesNonExemptEncryption\":$ENCRYPTION}}}" ;;
+    *) echo "Set ENCRYPTION to true or false first" >&2 ;;
+  esac
   ```
 - **What's New.** `whatsNew` must be filled on **every** localization of the
   version, not only the primary one. One missing locale blocks submission.
@@ -115,10 +118,12 @@ asc "$API/v1/subscriptionGroups/<group id>/subscriptions?limit=200&fields[subscr
 
 If any product is `MISSING_METADATA`, fix it with section 4 or 5 first.
 
-**First In-App Purchase or first subscription of an app:** Apple requires it to
-be submitted together with a new app version in the App Store Connect website
-(select it in the version's "In-App Purchases and Subscriptions" section). The
-review submission API in section 7 applies to later products only.
+**First In-App Purchase of each type** (consumable, non-consumable, auto-renewable
+or non-renewing subscription): Apple requires it to be submitted together with
+a new app version in the App Store Connect website (open the product under
+Monetization, choose Add for Review, and include the app version in the same
+submission). The review submission API in section 7 applies to later products
+only.
 
 ## 4. Why an IAP is MISSING_METADATA
 
